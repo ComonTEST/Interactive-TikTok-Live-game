@@ -46,8 +46,10 @@ export class Arena {
   readonly baseCell = new Int8Array(N * N);
   readonly counts = [0, 0, 0, 0];
   readonly bases: Base[] = [];
-  /** Флаг «клетка изменилась» для рендера */
+  /** Для рендера: список изменившихся клеток; fullDirty — перерисовать всё */
   dirty = true;
+  fullDirty = true;
+  readonly changed: number[] = [];
 
   // Снаряды (Structure of Arrays, без аллокаций в цикле)
   readonly maxProj = CONFIG.maxProjectiles;
@@ -116,6 +118,7 @@ export class Arena {
     this.projCount = 0;
     this.recount();
     this.dirty = true;
+    this.fullDirty = true;
   }
 
   private markBase(b: Base, on: boolean) {
@@ -144,6 +147,7 @@ export class Arena {
     if (t >= 0) this.counts[t]++;
     this.cells[i] = t;
     this.dirty = true;
+    if (this.changed.length < 4000) this.changed.push(i); else this.fullDirty = true;
   }
 
   aliveTeams(): Team[] {
@@ -249,6 +253,7 @@ export class Arena {
     this.markBase(b, true);
     this.recount();
     this.dirty = true;
+    this.fullDirty = true;
   }
 
   needPurge = false;
@@ -303,7 +308,7 @@ export class Arena {
       center = Math.atan2(t.cy - b.cy, t.cx - b.cx);
     }
     // добивание: если у цели мало клеток — сектор сужается, огонь прицельный
-    let arc = CONFIG.cannonArc;
+    let arc: number = CONFIG.cannonArc;
     if (b.target >= 0 && this.counts[b.target] < 80) arc = 0.12;
     const desired = center + Math.sin(b.sweep) * arc;
     // плавный поворот к желаемому углу

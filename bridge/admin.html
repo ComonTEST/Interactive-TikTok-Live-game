@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PixelWars — пульт</title>
+<style>
+  :root { --bg:#1d1029; --card:#2a1838; --line:#6b4a8c; --text:#fff; --dim:#b9a6cc; --ok:#5ee05e; --bad:#ff4b3a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui, sans-serif; padding:16px; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  h2 { font-size:14px; color:var(--dim); margin:18px 0 8px; text-transform:uppercase; letter-spacing:.05em; }
+  .status { background:var(--card); border:2px solid var(--line); padding:10px 12px; display:grid; gap:4px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; }
+  button { background:var(--card); color:var(--text); border:2px solid var(--line); padding:10px 14px; font:inherit; cursor:pointer; min-width:120px; }
+  button:hover { border-color:#c79bff; }
+  button.warn { border-color:#a33; }
+  .dot { display:inline-block; width:10px; height:10px; margin-right:6px; background:var(--bad); }
+  .dot.ok { background:var(--ok); }
+  small { color:var(--dim); }
+</style>
+</head>
+<body>
+<h1>PixelWars — пульт оператора</h1>
+<div class="status" id="st">загрузка…</div>
+
+<h2>Игра</h2>
+<div class="row">
+  <button data-c="pause">⏯ Пауза / продолжить</button>
+  <button data-c="next">⏭ Следующая фаза</button>
+  <button data-c="restart" class="warn">↺ Перезапустить раунд</button>
+  <button data-c="resetWins" class="warn">✖ Сбросить счёт побед</button>
+  <button data-c="help">ℹ Панель отладки</button>
+</div>
+
+<h2>Demo Mode (боты)</h2>
+<div class="row">
+  <button data-c="demo">🤖 Demo вкл / выкл</button>
+  <button data-c="demoUp">＋ Интенсивнее</button>
+  <button data-c="demoDown">－ Тише</button>
+</div>
+
+<h2>Тестовые события</h2>
+<div class="row">
+  <button data-c="testComment">💬 Комментарий</button>
+  <button data-c="testLikes">❤ 100 лайков</button>
+  <button data-c="testFollow">➕ Подписка</button>
+</div>
+<div class="row" style="margin-top:8px" id="gifts"></div>
+<p><small>Команды действуют на все открытые окна игры (OBS и браузер). Пульт работает только с этого компьютера.</small></p>
+
+<script>
+const gifts = ['Роза','Сердечко','Пончик','Сердечки','Денежная пушка','Галактика','Лев'];
+const g = document.getElementById('gifts');
+gifts.forEach((n, i) => { const b = document.createElement('button'); b.textContent = '🎁 ' + n; b.dataset.c = 'gift' + (i + 1); g.appendChild(b); });
+document.body.addEventListener('click', async (e) => {
+  const c = e.target.closest('button')?.dataset.c;
+  if (!c) return;
+  if ((c === 'restart' || c === 'resetWins') && !confirm('Точно?')) return;
+  await fetch('/cmd?c=' + encodeURIComponent(c), { method: 'POST' });
+});
+async function refresh() {
+  try {
+    const h = await (await fetch('/health', { cache: 'no-store' })).json();
+    const ok = h.tiktok === 'online' || h.tiktok === 'mock';
+    document.getElementById('st').innerHTML =
+      `<div><span class="dot ${ok ? 'ok' : ''}"></span>TikTok: <b>${h.tiktok}</b> ${h.user ? '@' + h.user : ''} ${h.detail ? '— ' + h.detail : ''}</div>` +
+      `<div><span class="dot ${h.clients ? 'ok' : ''}"></span>Окон игры подключено: <b>${h.clients}</b></div>` +
+      `<div><small>Получено: комментариев ${h.counters.comment}, лайков ${h.counters.like}, подписок ${h.counters.follow}, подарков ${h.counters.gift}</small></div>`;
+  } catch { document.getElementById('st').textContent = 'Мост не отвечает — запущен ли npm start?'; }
+}
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

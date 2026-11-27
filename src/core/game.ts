@@ -89,7 +89,8 @@ export class Game {
   /** Самая малочисленная живая команда (при равенстве — случайная). */
   smallestTeam(): Team {
     const sizes = this.teamSizes();
-    const alive = this.arena.aliveTeams();
+    // выбывание учитываем только во время боя: в лобби и на экране победы — все 4 команды
+    const alive = this.phase === 'battle' ? this.arena.aliveTeams() : ([0, 1, 2, 3] as Team[]);
     const cand = alive.length ? alive : ([0, 1, 2, 3] as Team[]);
     const min = Math.min(...cand.map((t) => sizes[t]));
     const best = cand.filter((t) => sizes[t] === min);
@@ -128,7 +129,7 @@ export class Game {
       const t = this.smallestTeam();
       return this.join(v, t, `играет за команду ${t + 1}`);
     }
-    if (!this.arena.bases[p.team].alive) {
+    if (this.phase === 'battle' && !this.arena.bases[p.team].alive) {
       const t = this.smallestTeam();
       if (t !== p.team) {
         p.team = t;
@@ -156,7 +157,7 @@ export class Game {
       const team = (Number(m[1]) - 1) as Team;
       const p = this.getPlayer(v);
       if (p && p.team === team) return;
-      if (!this.arena.bases[team].alive) return; // в выбывшую команду не вступить
+      if (this.phase === 'battle' && !this.arena.bases[team].alive) return; // в выбывшую команду не вступить
       this.join(v, team, p ? `сменил команду » ${team + 1}` : `вступил в команду ${team + 1}`);
       return;
     }
@@ -329,6 +330,7 @@ export class Game {
       .map((p) => ({ nick: p.nick, avatar: p.avatar, team: p.team, cells: p.cells }));
     this.lastResult = { winner, round: this.round, duration, top };
     this.push({ team: winner, big: true, text: `ПОБЕДА: ${TEAM_NAMES[winner]}!` });
+    this.arena.projCount = 0;
     this.setPhase('victory');
   }
 

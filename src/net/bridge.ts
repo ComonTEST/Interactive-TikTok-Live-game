@@ -4,8 +4,9 @@ import type { LiveEvent } from '../core/types';
 export type BridgeState = 'off' | 'connecting' | 'online' | 'offline';
 
 export interface BridgeMessage {
-  kind: 'event' | 'status';
+  kind: 'event' | 'status' | 'cmd';
   event?: LiveEvent;
+  cmd?: string;
   status?: { tiktok: string; user?: string; detail?: string };
 }
 
@@ -15,6 +16,8 @@ export class BridgeClient {
   private ws: WebSocket | null = null;
   private retry = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
+
+  onCommand: (cmd: string) => void = () => {};
 
   constructor(private url: string, private onEvent: (e: LiveEvent) => void) {}
 
@@ -35,6 +38,7 @@ export class BridgeClient {
       let msg: BridgeMessage;
       try { msg = JSON.parse(String(m.data)); } catch { return; }
       if (msg.kind === 'event' && msg.event && isValidEvent(msg.event)) this.onEvent(msg.event);
+      else if (msg.kind === 'cmd' && typeof msg.cmd === 'string') this.onCommand(msg.cmd);
       else if (msg.kind === 'status' && msg.status) {
         this.info = `TikTok: ${msg.status.tiktok}${msg.status.user ? ' @' + msg.status.user : ''}${msg.status.detail ? ' (' + msg.status.detail + ')' : ''}`;
       }

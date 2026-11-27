@@ -7,14 +7,15 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "start": "npm run build && node bridge/server.mjs",
+    "start": "vite build --logLevel warn && node bridge/server.mjs",
     "bridge": "node bridge/server.mjs",
     "test": "vitest run",
     "test:load": "tsx tests/load/sim-load.ts",
-    "test:e2e": "node tests/e2e/run.mjs"
+    "test:e2e": "vite build --logLevel warn && node tests/e2e/run.mjs"
   },
   "devDependencies": {
     "@fontsource/press-start-2p": "^5.3.0",
+    "@types/node": "^26.6.11",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",

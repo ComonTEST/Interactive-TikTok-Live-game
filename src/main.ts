@@ -43,6 +43,7 @@ async function boot() {
   // ---- Мост TikTok ----
   // Мост — это тот же сервер, что отдал страницу (npm start). Для dev-режима: ?bridge=localhost:8080
   let bridge: BridgeClient | null = null;
+  let onCommand: (cmd: string) => void = () => {};
   const bridgeHost = params.get('bridge') || location.host;
   if (params.get('nobridge') !== '1' && location.protocol.startsWith('http')) {
     const httpBase = `${location.protocol}//${bridgeHost}`;
@@ -52,6 +53,7 @@ async function boot() {
         if (!h?.pixelwars) return;
         const proto = location.protocol === 'https:' ? 'wss' : 'ws';
         bridge = new BridgeClient(`${proto}://${bridgeHost}/ws`, handle);
+        bridge.onCommand = (c) => onCommand(c);
         renderer.avatars.proxyBase = httpBase;
         bridge.start();
       })
@@ -67,35 +69,53 @@ async function boot() {
   window.addEventListener('resize', fit);
   fit();
 
-  // ---- Горячие клавиши оператора ----
+  // ---- Команды оператора (горячие клавиши и пульт /admin) ----
   const testUser: Viewer = { id: 'operator-test', nick: 'Тест', avatar: 'gen:operator' };
+  const command = (cmd: string) => {
+    switch (cmd) {
+      case 'pause': paused = !paused; break;
+      case 'help': showHelp = !showHelp; break;
+      case 'restart': game.restart(); break;
+      case 'next': if (game.phase !== 'battle') game.phaseT = 1e9; break;
+      case 'demo': demoOn = !demoOn; break;
+      case 'demoUp': demo.intensity = Math.min(8, demo.intensity * 2); break;
+      case 'demoDown': demo.intensity = Math.max(0.25, demo.intensity / 2); break;
+      case 'resetWins': game.resetWins(); break;
+      case 'testComment': handle({ type: 'comment', user: testUser, text: 'тест' }); break;
+      case 'testLikes': handle({ type: 'like', user: testUser, count: 100 }); break;
+      case 'testFollow': handle({ type: 'follow', user: { ...testUser, id: 'operator-' + Date.now() } }); break;
+      default: {
+        const m = /^gift([1-7])$/.exec(cmd);
+        if (m) {
+          const g = GIFTS[Number(m[1]) - 1];
+          handle({ type: 'gift', user: testUser, giftId: g.ids[0], giftName: g.names[0], diamonds: g.diamonds, count: 1 });
+        }
+      }
+    }
+  };
+  onCommand = command;
+
   let wPressed = 0;
   window.addEventListener('keydown', (ev) => {
     const k = ev.key.toLowerCase();
-    if (k === ' ') { paused = !paused; ev.preventDefault(); }
-    else if (k === 'h' || k === 'р') showHelp = !showHelp;
-    else if (k === 'r' || k === 'к') game.restart();
-    else if (k === 'n' || k === 'т') {
-      if (game.phase === 'lobby') game.phaseT = 1e9;
-      else if (game.phase === 'victory') game.phaseT = 1e9;
-    }
-    else if (k === 'd' || k === 'в') demoOn = !demoOn;
-    else if (k === '+' || k === '=') demo.intensity = Math.min(8, demo.intensity * 2);
-    else if (k === '-') demo.intensity = Math.max(0.25, demo.intensity / 2);
+    if (k === ' ') { command('pause'); ev.preventDefault(); }
+    else if (k === 'h' || k === 'р') command('help');
+    else if (k === 'r' || k === 'к') command('restart');
+    else if (k === 'n' || k === 'т') command('next');
+    else if (k === 'd' || k === 'в') command('demo');
+    else if (k === '+' || k === '=') command('demoUp');
+    else if (k === '-') command('demoDown');
     else if (k === 'w' || k === 'ц') {
       const now = performance.now();
-      if (now - wPressed < 1500) { game.resetWins(); wPressed = 0; } else wPressed = now;
+      if (now - wPressed < 1500) { command('resetWins'); wPressed = 0; } else wPressed = now;
     }
     else if (k === 'f' || k === 'а') {
       if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.();
     }
-    else if (k === 'c' || k === 'с') handle({ type: 'comment', user: testUser, text: 'тест' });
-    else if (k === 'l' || k === 'д') handle({ type: 'like', user: testUser, count: 100 });
-    else if (k === 's' || k === 'ы') handle({ type: 'follow', user: { ...testUser, id: 'operator-' + Date.now() } });
-    else if (/^[1-7]$/.test(k)) {
-      const g = GIFTS[Number(k) - 1];
-      handle({ type: 'gift', user: testUser, giftId: g.ids[0], giftName: g.names[0], diamonds: g.diamonds, count: 1 });
-    }
+    else if (k === 'c' || k === 'с') command('testComment');
+    else if (k === 'l' || k === 'д') command('testLikes');
+    else if (k === 's' || k === 'ы') command('testFollow');
+    else if (/^[1-7]$/.test(k)) command('gift' + k);
   });
 
   // ---- Главный цикл: фиксированный шаг 60 Гц ----
@@ -137,7 +157,7 @@ async function boot() {
 
   // хуки для автотестов
   (window as any).__pw = {
-    game, perf, handle,
+    game, perf, handle, renderer,
     setDemo: (on: boolean, intensity?: number) => { demoOn = on; if (intensity) demo.intensity = intensity; },
     bridge: () => bridge?.state ?? 'off',
   };

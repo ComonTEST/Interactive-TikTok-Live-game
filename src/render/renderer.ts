@@ -4,7 +4,7 @@ import { LAST_ROW_Y, PG, PLINKO_H, SLOT_TOP, halfWidth } from '../core/plinko';
 import { TEAM_NAMES, type FeedItem, type Team } from '../core/types';
 import { AvatarCache } from './avatars';
 import { drawIcon, type IconName } from './icons';
-import { CELL_RGB, PAL, TEAM_COLORS, TEAM_DARK, TEAM_LIGHT, font } from './palette';
+import { CELL_HEX, PAL, PROJ_COLORS, TEAM_COLORS, TEAM_DARK, TEAM_LIGHT, font } from './palette';
 
 // ---------- Раскладка 1080×1920 ----------
 export const W = 1080;
@@ -52,37 +52,34 @@ export interface RenderInfo {
 export class Renderer {
   readonly ctx: CanvasRenderingContext2D;
   readonly avatars = new AvatarCache();
-  private cellCanvas = document.createElement('canvas');
-  private cellCtx: CanvasRenderingContext2D;
-  private cellImg: ImageData;
-  private gridCanvas = document.createElement('canvas');
+  private arenaCanvas = document.createElement('canvas');
+  private arenaCtx: CanvasRenderingContext2D;
   private bgCanvas = document.createElement('canvas');
   private banner: { item: FeedItem; t: number } | null = null;
   private lastBigId = 0;
   private time = 0;
+  private plinkoRect = [0, 0, 0, 0];
+  private needFull = true;
   private dt = 1 / 60;
 
   constructor(private canvas: HTMLCanvasElement) {
     canvas.width = W;
     canvas.height = H;
     this.ctx = canvas.getContext('2d', { alpha: false })!;
-    const N = CONFIG.gridSize;
-    this.cellCanvas.width = this.cellCanvas.height = N;
-    this.cellCtx = this.cellCanvas.getContext('2d')!;
-    this.cellImg = this.cellCtx.createImageData(N, N);
-    this.buildGrid();
+    this.arenaCanvas.width = this.arenaCanvas.height = ARENA_PX;
+    this.arenaCtx = this.arenaCanvas.getContext('2d', { alpha: false })!;
     this.buildBackground();
   }
 
-  private buildGrid() {
-    const c = this.gridCanvas;
-    c.width = c.height = ARENA_PX;
-    const g = c.getContext('2d')!;
+  /** Клетка = цветной квадрат 15×15 на тёмной «сетке» (сетка запекается в слой арены). */
+  private paintCell(i: number, v: number) {
+    const N = CONFIG.gridSize, cs = L.cell;
+    const x = (i % N) * cs, y = ((i / N) | 0) * cs;
+    const g = this.arenaCtx;
     g.fillStyle = PAL.grid;
-    for (let i = 0; i <= CONFIG.gridSize; i++) {
-      g.fillRect(i * L.cell - 1, 0, 2, ARENA_PX);
-      g.fillRect(0, i * L.cell - 1, ARENA_PX, 2);
-    }
+    g.fillRect(x, y, cs, cs);
+    g.fillStyle = CELL_HEX[v < 0 ? 4 : v];
+    g.fillRect(x + 1, y + 1, cs - 2, cs - 2);
   }
 
   private buildBackground() {
@@ -100,6 +97,7 @@ export class Renderer {
     const s = L.plinkoScale;
     const hw = halfWidth(LAST_ROW_Y) * s;
     const px = W / 2 - hw - 14, pw = hw * 2 + 28;
+    this.plinkoRect = [px, L.plinkoY, pw, Math.ceil(PLINKO_H * s)];
     g.fillStyle = PAL.frameDark;
     g.fillRect(px - 6, L.plinkoY - 6, pw + 12, PLINKO_H * s + 12);
     g.fillStyle = PAL.frame;
@@ -118,8 +116,7 @@ export class Renderer {
   }
 
   // ---------- Текст ----------
-  text(s: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'left', shadow = true) {
-    const c = this.ctx;
+  text(s: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = 'left', shadow = true, c = this.ctx) {
     c.font = font(size);
     c.textAlign = align;
     c.textBaseline = 'top';
@@ -137,27 +134,56 @@ export class Renderer {
     this.dt = dt;
     const c = this.ctx;
     c.imageSmoothingEnabled = false;
-    c.drawImage(this.bgCanvas, 0, 0);
-    this.drawHeader(game);
+    // Перерисовываем только зоны, которые меняются (быстрее на слабых устройствах).
+    const full = this.needFull;
+    if (full) { c.drawImage(this.bgCanvas, 0, 0); this.needFull = false; }
+    this.drawHeader(game, full);
     this.drawArena(game);
-    this.drawFeed(game);
+    this.drawFeed(game, full);
     this.drawPlinko(game);
     this.drawOverlays(game);
-    if (info.showHelp) this.drawHelp(game, info);
-    else if (info.bridge === 'offline' && !info.demo) {
+    if (info.showHelp) { this.drawHelp(game, info); this.needFull = true; }
+    if (info.bridge === 'offline' && !info.demo) {
       // незаметный индикатор для оператора в «чат-зоне»
       c.fillStyle = '#ff3b3b';
       c.fillRect(W - 22, H - 22, 12, 12);
+    } else {
+      this.restore(W - 24, H - 24, 16, 16);
     }
     if (info.paused) {
       c.fillStyle = 'rgba(0,0,0,0.5)';
       c.fillRect(0, 0, W, H);
       this.text('ПАУЗА', W / 2, H / 2 - 24, 48, '#fff', 'center');
+      this.needFull = true;
     }
   }
 
+  private restore(x: number, y: number, w: number, h: number) {
+    this.ctx.drawImage(this.bgCanvas, x, y, w, h, x, y, w, h);
+  }
+
   // ---------- Верх: табло ----------
-  private drawHeader(game: Game) {
+  private headerSig = '';
+  private feedSig = '';
+
+  private headerSignature(game: Game) {
+    const a = game.arena;
+    const sizes = game.teamSizes();
+    const m = game.phase === 'battle' ? game.mvp() : undefined;
+    let sig = `${game.round}|${game.phase}|${game.phase === 'battle' ? Math.floor(game.phaseT) : 0}|${Math.floor(this.time / 6) % 3}|${m?.nick}:${m?.cells}`;
+    for (let i = 0; i < 4; i++) {
+      const b = a.bases[i];
+      sig += `|${b.alive ? 1 : 0},${a.counts[i]},${sizes[i]},${game.wins[i]},${b.hp},${Math.ceil(b.shieldT)},${game.likeBar[i]}`;
+    }
+    return sig;
+  }
+
+  private drawHeader(game: Game, force: boolean) {
+    // табло перерисовывается только при изменении данных
+    const sig = this.headerSignature(game);
+    if (!force && sig === this.headerSig) return;
+    this.headerSig = sig;
+    if (!force) this.restore(0, 0, W, L.arenaY - 12);
     this.text('PIXEL WARS', W / 2, 44, 24, '#4a3260', 'center', false);
     const phaseLabel = game.phase === 'lobby' ? 'НАБОР КОМАНД' : game.phase === 'battle' ? 'БИТВА' : 'ПОБЕДА';
     this.text(`РАУНД ${game.round}`, 45, L.headerY + 14, 24, PAL.text);
@@ -223,19 +249,21 @@ export class Renderer {
   private drawArena(game: Game) {
     const a = game.arena;
     const c = this.ctx;
-    if (a.dirty) {
-      const d = this.cellImg.data;
-      for (let i = 0; i < a.cells.length; i++) {
-        const v = a.cells[i];
-        const rgb = CELL_RGB[v < 0 ? 4 : v];
-        const o = i * 4;
-        d[o] = rgb[0]; d[o + 1] = rgb[1]; d[o + 2] = rgb[2]; d[o + 3] = 255;
-      }
-      this.cellCtx.putImageData(this.cellImg, 0, 0);
-      a.dirty = false;
+    if (a.fullDirty) {
+      for (let i = 0; i < a.cells.length; i++) this.paintCell(i, a.cells[i]);
+      a.fullDirty = false;
+      a.changed.length = 0;
+    } else if (a.changed.length) {
+      for (const i of a.changed) this.paintCell(i, a.cells[i]);
+      a.changed.length = 0;
     }
-    c.drawImage(this.cellCanvas, L.arenaX, L.arenaY, ARENA_PX, ARENA_PX);
-    c.drawImage(this.gridCanvas, L.arenaX, L.arenaY);
+    a.dirty = false;
+    c.drawImage(this.arenaCanvas, L.arenaX, L.arenaY);
+    // всё, что ниже, обрезается по границе арены (рамка не перерисовывается каждый кадр)
+    c.save();
+    c.beginPath();
+    c.rect(L.arenaX, L.arenaY, ARENA_PX, ARENA_PX);
+    c.clip();
 
     // бомба: вспышка
     if (a.lastBomb) {
@@ -254,15 +282,15 @@ export class Renderer {
     }
 
     // снаряды: тёмная обводка, затем цвет (пакетно по фракциям)
+    // снаряды: один квадрат 8×8 контрастного цвета, пакетно по фракциям
     const n = a.projCount, cs = L.cell;
-    c.fillStyle = '#1a0d24';
-    for (let k = 0; k < n; k++) c.fillRect(L.arenaX + a.px[k] * cs - 5, L.arenaY + a.py[k] * cs - 5, 10, 10);
     for (let t = 0; t < 4; t++) {
-      c.fillStyle = TEAM_LIGHT[t];
-      for (let k = 0; k < n; k++) if (a.pteam[k] === t) c.fillRect(L.arenaX + a.px[k] * cs - 3, L.arenaY + a.py[k] * cs - 3, 6, 6);
+      c.fillStyle = PROJ_COLORS[t];
+      for (let k = 0; k < n; k++) if (a.pteam[k] === t) c.fillRect((L.arenaX + a.px[k] * cs - 4) | 0, (L.arenaY + a.py[k] * cs - 4) | 0, 8, 8);
     }
 
     for (const b of a.bases) this.drawBase(game, b.team);
+    c.restore();
   }
 
   private drawBase(game: Game, t: Team) {
@@ -308,7 +336,7 @@ export class Renderer {
   }
 
   // ---------- Лента событий ----------
-  private drawFeed(game: Game) {
+  private drawFeed(game: Game, force: boolean) {
     const feed = game.feed;
     const last = feed[feed.length - 1];
     if (last && last.big && last.id > this.lastBigId) {
@@ -319,6 +347,15 @@ export class Renderer {
     for (let i = feed.length - 1; i >= 0 && show.length < 3; i--) {
       if (game.time - feed[i].t < 8) show.unshift(feed[i]);
     }
+    // перерисовка ленты — только если изменились строки или их прозрачность
+    let sig = '';
+    for (const f of show) {
+      const age = game.time - f.t;
+      sig += `${f.id}:${age > 7 ? Math.round((8 - age) * 10) : 10}:${this.avatars.get(f.avatar) ? 1 : 0},`;
+    }
+    if (!force && sig === this.feedSig) return;
+    this.feedSig = sig;
+    if (!force) this.restore(0, L.arenaY + ARENA_PX + 12, W, L.plinkoY - 8 - (L.arenaY + ARENA_PX + 12));
     const c = this.ctx;
     show.forEach((f, i) => {
       const y = L.feedY + i * L.feedLine;
@@ -327,7 +364,7 @@ export class Renderer {
       let x = 60;
       if (f.big) {
         c.fillStyle = 'rgba(255, 210, 63, 0.18)';
-        c.fillRect(40, y - 4, W - 80, L.feedLine - 2);
+        c.fillRect(40, y - 1, W - 80, L.feedLine - 4);
       }
       if (f.nick !== undefined) {
         this.avatar(f.avatar, f.nick, f.team, x + 14, y + 14, 15);
@@ -344,63 +381,103 @@ export class Renderer {
     });
   }
 
+  private sprites = new Map<string, HTMLCanvasElement>();
+
+  /** Аватарка в цветной рамке — готовый спрайт из кэша (одна операция отрисовки). */
   private avatar(url: string | undefined, nick: string, team: number, cx: number, cy: number, r: number, golden = false) {
-    const c = this.ctx;
-    const col = golden ? PAL.gold : team >= 0 ? TEAM_COLORS[team] : '#fff';
-    c.fillStyle = col;
-    c.beginPath(); c.arc(cx, cy, r + 3, 0, Math.PI * 2); c.fill();
     const img = this.avatars.get(url);
-    if (img) {
-      c.drawImage(img, Math.round(cx - r), Math.round(cy - r), r * 2, r * 2);
-    } else {
-      c.fillStyle = team >= 0 ? TEAM_DARK[team] : '#333';
-      c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.fill();
-      const ch = (nick || '?').trim().charAt(0).toUpperCase() || '?';
-      const fs = r >= 14 ? 16 : 8;
-      this.text(ch, cx + 1, cy - fs / 2, fs, '#fff', 'center', false);
+    const ch = (nick || '?').trim().charAt(0).toUpperCase() || '?';
+    const key = `${img ? url : '#' + ch}|${team}|${golden ? 1 : 0}|${r}`;
+    let spr = this.sprites.get(key);
+    if (!spr) {
+      spr = this.makeSprite(img, ch, team, r, golden);
+      if (this.sprites.size > 1500) this.sprites.clear();
+      this.sprites.set(key, spr);
     }
+    this.ctx.drawImage(spr, Math.round(cx - r - 3), Math.round(cy - r - 3));
+  }
+
+  private makeSprite(img: HTMLCanvasElement | null, ch: string, team: number, r: number, golden: boolean) {
+    const size = (r + 3) * 2;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = size;
+    const g = cv.getContext('2d')!;
+    g.imageSmoothingEnabled = false;
+    const m = r + 3;
+    g.fillStyle = golden ? PAL.gold : team >= 0 ? TEAM_COLORS[team] : '#fff';
+    g.beginPath(); g.arc(m, m, r + 3, 0, Math.PI * 2); g.fill();
+    if (img) {
+      g.drawImage(img, 3, 3, r * 2, r * 2);
+    } else {
+      g.fillStyle = team >= 0 ? TEAM_DARK[team] : '#333';
+      g.beginPath(); g.arc(m, m, r, 0, Math.PI * 2); g.fill();
+      const fs = r >= 14 ? 16 : 8;
+      g.font = font(fs);
+      g.textAlign = 'center';
+      g.textBaseline = 'top';
+      g.fillStyle = '#fff';
+      g.fillText(ch, m + 1, m - fs / 2);
+    }
+    return cv;
   }
 
   // ---------- Plinko ----------
+  private plinkoLayer: HTMLCanvasElement | null = null;
+
+  /** Ячейка Plinko (в обычном или «вспыхнувшем» виде). */
+  private drawSlot(g: CanvasRenderingContext2D, game: Game, i: number, flash: boolean, ox: number, oy: number) {
+    const p = game.plinko, s = L.plinkoScale, b = p.bounds;
+    const st = SLOT_STYLE[PLINKO_SLOTS[i]];
+    const x0 = PLX + b[i] * s + 3 - ox, x1 = PLX + b[i + 1] * s - 3 - ox;
+    const y0 = L.plinkoY + SLOT_TOP * s - oy, h = PG.slotH * s;
+    g.fillStyle = flash ? TEAM_LIGHT[p.slotFlashTeam[i]] : st.bg;
+    g.fillRect(Math.round(x0), Math.round(y0), Math.round(x1 - x0), Math.round(h));
+    const mx = (x0 + x1) / 2;
+    if (st.icon) drawIcon(g, st.icon, flash ? '#000' : st.fg, mx - 14, y0 + h / 2 - 14, 4);
+    else this.text(st.label!, mx + 1, y0 + h / 2 - 8, 16, flash ? '#000' : st.fg, 'center', !flash, g);
+  }
+
+  /** Статичный слой Plinko (фон, стенки, штырьки, ячейки) — рисуется один раз. */
+  private buildPlinkoLayer(game: Game) {
+    const [px, py, pw, ph] = this.plinkoRect;
+    const cv = document.createElement('canvas');
+    cv.width = pw; cv.height = ph;
+    const g = cv.getContext('2d', { alpha: false })!;
+    g.imageSmoothingEnabled = false;
+    g.fillStyle = PAL.plinkoBg;
+    g.fillRect(0, 0, pw, ph);
+    const s = L.plinkoScale;
+    const X = (x: number) => PLX + x * s - px;
+    const Y = (y: number) => L.plinkoY + y * s - py;
+    g.strokeStyle = PAL.peg;
+    g.lineWidth = 4;
+    g.beginPath();
+    const yA = PG.y0 - PG.dy;
+    for (const dir of [-1, 1]) {
+      g.moveTo(X(PG.cx + dir * halfWidth(yA)), Y(4));
+      g.lineTo(X(PG.cx + dir * halfWidth(yA)), Y(yA));
+      g.lineTo(X(PG.cx + dir * halfWidth(LAST_ROW_Y)), Y(LAST_ROW_Y));
+      g.lineTo(X(PG.cx + dir * halfWidth(LAST_ROW_Y)), Y(SLOT_TOP));
+    }
+    g.stroke();
+    g.fillStyle = PAL.peg;
+    for (const peg of game.plinko.pegs) g.fillRect(Math.round(X(peg.x) - 5), Math.round(Y(peg.y) - 5), 10, 10);
+    for (let i = 0; i < PLINKO_SLOTS.length; i++) this.drawSlot(g, game, i, false, px, py);
+    this.plinkoLayer = cv;
+  }
+
   private drawPlinko(game: Game) {
     const p = game.plinko;
     const c = this.ctx;
     const s = L.plinkoScale;
     const X = (x: number) => PLX + x * s;
     const Y = (y: number) => L.plinkoY + y * s;
-    // стенки пирамиды
-    c.strokeStyle = PAL.peg;
-    c.lineWidth = 4;
-    c.beginPath();
-    const yA = PG.y0 - PG.dy;
-    c.moveTo(X(PG.cx - halfWidth(yA)), Y(4));
-    c.lineTo(X(PG.cx - halfWidth(yA)), Y(yA));
-    c.lineTo(X(PG.cx - halfWidth(LAST_ROW_Y)), Y(LAST_ROW_Y));
-    c.lineTo(X(PG.cx - halfWidth(LAST_ROW_Y)), Y(SLOT_TOP));
-    c.moveTo(X(PG.cx + halfWidth(yA)), Y(4));
-    c.lineTo(X(PG.cx + halfWidth(yA)), Y(yA));
-    c.lineTo(X(PG.cx + halfWidth(LAST_ROW_Y)), Y(LAST_ROW_Y));
-    c.lineTo(X(PG.cx + halfWidth(LAST_ROW_Y)), Y(SLOT_TOP));
-    c.stroke();
-    // штырьки
-    const ps = 10;
-    for (const peg of p.pegs) {
-      c.fillStyle = peg.flash > 0 ? PAL.pegFlash : PAL.peg;
-      c.fillRect(Math.round(X(peg.x) - ps / 2), Math.round(Y(peg.y) - ps / 2), ps, ps);
-    }
-    // ячейки
-    const b = p.bounds;
-    for (let i = 0; i < PLINKO_SLOTS.length; i++) {
-      const st = SLOT_STYLE[PLINKO_SLOTS[i]];
-      const x0 = X(b[i]) + 3, x1 = X(b[i + 1]) - 3;
-      const y0 = Y(SLOT_TOP), h = PG.slotH * s;
-      const fl = p.slotFlash[i];
-      c.fillStyle = fl > 0 ? TEAM_LIGHT[p.slotFlashTeam[i]] : st.bg;
-      c.fillRect(Math.round(x0), Math.round(y0), Math.round(x1 - x0), Math.round(h));
-      const mx = (x0 + x1) / 2;
-      if (st.icon) drawIcon(c, st.icon, fl > 0 ? '#000' : st.fg, mx - 14, y0 + h / 2 - 14, 4);
-      else this.text(st.label!, mx + 1, y0 + h / 2 - 8, 16, fl > 0 ? '#000' : st.fg, 'center', fl <= 0);
-    }
+    if (!this.plinkoLayer) this.buildPlinkoLayer(game);
+    c.drawImage(this.plinkoLayer!, this.plinkoRect[0], this.plinkoRect[1]);
+    // поверх статики — только вспыхнувшие штырьки и ячейки
+    c.fillStyle = PAL.pegFlash;
+    for (const peg of p.pegs) if (peg.flash > 0) c.fillRect(Math.round(X(peg.x) - 5), Math.round(Y(peg.y) - 5), 10, 10);
+    for (let i = 0; i < PLINKO_SLOTS.length; i++) if (p.slotFlash[i] > 0) this.drawSlot(c, game, i, true, 0, 0);
     // шарики
     const r = Math.round(PG.ballR * s);
     for (const ball of p.balls) {
@@ -409,7 +486,7 @@ export class Renderer {
       this.avatar(pl?.avatar, pl?.nick ?? '?', ball.team, X(ball.x), Y(ball.y), r, ball.golden);
       c.globalAlpha = 1;
     }
-    if (p.queue.length > 0) this.text(`+${p.queue.length}`, X(PG.W) - 10, Y(6), 16, PAL.textDim, 'right');
+    if (p.queue.length > 0) this.text(`+${p.queue.length}`, this.plinkoRect[0] + this.plinkoRect[2] - 14, Y(10), 16, PAL.textDim, 'right');
   }
 
   // ---------- Оверлеи фаз ----------

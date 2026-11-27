@@ -259,6 +259,19 @@ describe('раунды', () => {
     expect(g.players.get('z')!.team).not.toBe(1);
   });
 
+  it('на экране победы игроки не перебегают к победителю', () => {
+    const g = new Game({ seed: 19 });
+    g.handle({ type: 'comment', user: v('a'), text: '1' });
+    toBattle(g);
+    g.arena.eliminate(0, 2, -1); g.arena.eliminate(1, 2, -1); g.arena.eliminate(3, 2, -1);
+    g.update(1 / 60);
+    expect(g.phase).toBe('victory');
+    g.handle({ type: 'comment', user: v('a'), text: 'gg' });
+    expect(g.players.get('a')!.team).toBe(0);
+    g.handle({ type: 'comment', user: v('b'), text: '4' });
+    expect(g.players.get('b')!.team).toBe(3);
+  });
+
   it('Demo: полный раунд доигрывается до победы', () => {
     const g = new Game({ seed: 18 });
     const bots = new DemoBots(mulberry32(99));

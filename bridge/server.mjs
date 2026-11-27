@@ -102,6 +102,13 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+const ADMIN_CMDS = new Set(['pause', 'next', 'restart', 'resetWins', 'help', 'demo', 'demoUp', 'demoDown',
+  'testComment', 'testLikes', 'testFollow', 'gift1', 'gift2', 'gift3', 'gift4', 'gift5', 'gift6', 'gift7']);
+function isLocal(req) {
+  const a = req.socket.remoteAddress || '';
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
 const server = http.createServer((req, res) => {
   const u = new URL(req.url || '/', 'http://localhost');
   if (u.pathname === '/health') {
@@ -110,6 +117,22 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (u.pathname === '/avatar') { proxyAvatar(req, res, u.searchParams.get('u')); return; }
+  // Пульт оператора — только с этого компьютера
+  if (u.pathname === '/admin' || u.pathname === '/cmd') {
+    if (!isLocal(req)) { res.writeHead(403).end('only from this computer'); return; }
+    if (u.pathname === '/admin') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      fs.createReadStream(path.join(__dirname, 'admin.html')).pipe(res);
+      return;
+    }
+    if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+    const cmd = String(u.searchParams.get('c') || '');
+    if (!ADMIN_CMDS.has(cmd)) { res.writeHead(400).end('unknown'); return; }
+    broadcast({ kind: 'cmd', cmd });
+    log('Пульт:', cmd);
+    res.writeHead(204).end();
+    return;
+  }
   serveStatic(req, res, u.pathname);
 });
 
@@ -163,17 +186,21 @@ async function startTikTok() {
       setStatus('reconnecting');
       schedule();
     });
-    conn.on(ControlEvent.ERROR, (e) => log('Ошибка TikTok:', e?.message || e?.info || e));
+    let online = false;
+    conn.on(ControlEvent.ERROR, (e) => { if (online) log('Ошибка TikTok:', e?.message || e?.info || e); });
     setStatus('connecting');
     try {
       const st = await conn.connect();
       retry = 0;
+      online = true;
       log(`✅ Подключено к эфиру @${USER} (roomId ${st?.roomId ?? '?'})`);
       setStatus('online');
     } catch (e) {
       const msg = String(e?.message || e);
-      const offline = /offline|not live|UserOffline/i.test(msg) || e?.constructor?.name === 'UserOfflineError';
-      log(offline ? `@${USER} сейчас не в эфире. Проверю снова через 30 с…` : `Не удалось подключиться: ${msg}`);
+      const offline = /offline|not live|UserOffline|Room ID/i.test(msg) || e?.constructor?.name === 'UserOfflineError';
+      log(offline
+        ? `@${USER} сейчас не в эфире (или TikTok недоступен). Проверю снова через 30 с…`
+        : `Не удалось подключиться: ${msg}. Повторю попытку…`);
       setStatus(offline ? 'offline' : 'error', offline ? 'не в эфире' : msg.slice(0, 80));
       schedule(offline ? 30000 : undefined);
     }
@@ -219,6 +246,7 @@ server.listen(PORT, () => {
   log(` PixelWars запущен: http://localhost:${PORT}`);
   log(` Для OBS (Браузер, 1080×1920): http://localhost:${PORT}/`);
   log(` Демо без TikTok:               http://localhost:${PORT}/?demo=1`);
+  log(` Пульт оператора:               http://localhost:${PORT}/admin`);
   log('────────────────────────────────────────');
   if (MOCK) { log('Режим MOCK: тестовые события без TikTok.'); startMock(); }
   else if (USER) startTikTok();
